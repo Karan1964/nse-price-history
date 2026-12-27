@@ -1,0 +1,64 @@
+name: Refresh recent prices
+
+# Brings prices, corporate actions, symbol changes and the CSV copies up to date in one run.
+# Started by hand or by Claude's quarterly study (no schedule: GitHub switches schedules off
+# after 60 quiet days). Public repo: Actions minutes are free here.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/refresh.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas pyarrow requests
+      - name: Prices (this year, and last year if it was saved before it ended)
+        run: |
+          Y=$(date -u +%Y)
+          python fetch_bhavcopy.py $((Y-1)) out
+          python fetch_bhavcopy.py $Y out
+          python refresh.py out
+      - name: Symbol changes
+        continue-on-error: true
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
+          curl -sSfL -A "$UA" -e "https://www.nseindia.com/" -o /tmp/sc.csv \
+            https://nsearchives.nseindia.com/content/equities/symbolchange.csv
+          [ "$(wc -l < /tmp/sc.csv)" -ge "$(wc -l < data/symbolchange.csv)" ] && cp /tmp/sc.csv data/symbolchange.csv
+      - name: Corporate actions
+        run: |
+          cp data/corp_actions.csv /tmp/ca_old.csv
+          python fetch_corp_actions.py
+          python - <<'PY'
+          import shutil, pandas as pd
+          old, new = (len(pd.read_csv(f, low_memory=False)) for f in ("/tmp/ca_old.csv", "data/corp_actions.csv"))
+          print("corporate actions:", old, "->", new)
+          if new < old:      # a blocked quarter would silently un-adjust splits and bonuses
+              shutil.copy("/tmp/ca_old.csv", "data/corp_actions.csv")
+              raise SystemExit("fewer corporate actions than before: kept the old file")
+          PY
+      - name: Commit
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data csv
+          git diff --cached --quiet && exit 0
+          git commit -m "Refresh prices $(date -u +%F)"
+          git pull --rebase origin main
+          git push origin HEAD:main
