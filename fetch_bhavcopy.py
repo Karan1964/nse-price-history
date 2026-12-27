@@ -53,8 +53,11 @@ def parse(raw, d):
 def main(year, out_dir):
     done = os.path.join("data", f"prices_{year}.parquet")
     if os.path.exists(done) and year < dt.date.today().year:
-        print(f"{year}: already saved in data/, skipping")
-        return
+        last = pd.to_datetime(pd.read_parquet(done, columns=["date"])["date"]).max().date()
+        if last >= dt.date(year, 12, 28):       # a year last fetched before it ended is fetched again
+            print(f"{year}: already saved in data/ to {last}, skipping")
+            return
+        print(f"{year}: saved only to {last}, fetching again")
     s = requests.Session()
     s.headers.update(HEAD)
     try:
